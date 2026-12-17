@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "مود إيجنت | ModeAgent",
+  "short_name": "مود إيجنت",
+  "description": "واجهة ModeAgent المحلية على Termux. يتطلب فتح المحادثات تشغيل Termux.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a111b",
+  "theme_color": "#0a111b",
+  "icons": [
+    {"src":"/icons/modeagent-192.png","sizes":"192x192","type":"image/png","purpose":"any"},
+    {"src":"/icons/modeagent-512.png","sizes":"512x512","type":"image/png","purpose":"any"},
+    {"src":"/icons/modeagent-maskable-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}
+  ]
+}

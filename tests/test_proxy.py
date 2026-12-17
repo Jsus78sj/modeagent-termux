@@ -84,6 +84,21 @@ def main():
             try:
                 assert json.loads(req(demo,'GET','/api/info')[2])['mode']=='demo'
                 assert req(demo,'POST','/api/login',{'password':MOCK_LOGIN})[0]==404
+                status,h,body=req(demo,'GET','/manifest.webmanifest')
+                manifest=json.loads(body)
+                assert status==200 and h['content-type'].startswith('application/manifest+json')
+                assert (manifest['start_url'],manifest['scope'],manifest['display'],manifest['lang'],manifest['dir'])==('/','/','standalone','ar','rtl')
+                for icon in manifest['icons']:
+                    n=int(icon['sizes'].split('x')[0]); status,h,body=req(demo,'GET',icon['src'])
+                    assert status==200 and h['content-type']=='image/png' and body.startswith(b'\x89PNG\r\n\x1a\n')
+                    assert tuple(int.from_bytes(body[i:i+4],'big') for i in (16,20))==(n,n)
+                assert {i['purpose'] for i in manifest['icons']}=={'any','maskable'}
+                status,h,body=req(demo,'GET','/sw.js')
+                assert status==200 and h['content-type'].startswith('text/javascript') and b"credentials:'omit'" in body
+                assert "manifest-src 'self'; worker-src 'self'" in h['content-security-policy']
+                assert req(demo,'GET','/sw.js',host='evil.invalid')[0]==403
+                assert req(demo,'GET','/not-static')[0]==404
+                print('PASS loopback-only manifest, standalone RTL, launcher icon geometry and service-worker routes')
                 print('PASS default demo refuses any sign-in attempt')
             finally:demo.shutdown()
     finally:

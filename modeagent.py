@@ -23,7 +23,9 @@ ID = r'[A-Za-z0-9_-]{1,128}'
 ROUTE = re.compile(rf'/api/conversations/({ID})/(messages|state|files|send|responses/({ID})|download/({ID}))\Z')
 RANGE = re.compile(r'bytes=(?:[0-9]{1,18}-[0-9]{0,18}|-[0-9]{1,18})\Z')
 STATIC = frozenset({'/', '/index.html', '/app.js', '/app.css', '/app.js.LEGAL.txt',
-                    '/samples/modeagent-web-demo.zip', '/samples/demo-checklist.txt'})
+                    '/samples/modeagent-web-demo.zip', '/samples/demo-checklist.txt',
+                    '/manifest.webmanifest', '/sw.js', '/icons/modeagent-192.png',
+                    '/icons/modeagent-512.png', '/icons/modeagent-maskable-512.png'})
 COOKIE = 'modeagent_local_session'
 MAX_BODY = 65536
 MAX_JSON = 4 * 1024 * 1024
@@ -239,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
         self.send_header('Connection','close')
         for key,value in headers:
             self.send_header(key,value)
@@ -354,7 +356,8 @@ class Handler(BaseHTTPRequestHandler):
         file=SITE/rel
         if not file.is_file():
             raise Problem(404,'unknown_route')
-        kind=mimetypes.guess_type(rel)[0] or 'application/octet-stream'
+        kind={'manifest.webmanifest':'application/manifest+json; charset=utf-8',
+              'sw.js':'text/javascript; charset=utf-8'}.get(rel) or mimetypes.guess_type(rel)[0] or 'application/octet-stream'
         self.out(200,kind,file.read_bytes())
 
     @staticmethod

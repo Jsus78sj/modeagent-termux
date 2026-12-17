@@ -4,3 +4,9 @@ html{background:#080e18;color-scheme:dark}body{margin:0;padding:clamp(8px,3vw,36
 .mt-attachments .ma-file{width:100%;box-sizing:border-box}
 .mt-file-note{margin-block-start:.45rem;color:#aebed0;font-size:.82rem}
 .mt-file-note p{margin:.2rem 0}
+
+.mt-install{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-block-end:10px;padding:10px 12px;border-radius:12px;background:#121f2b;border:1px solid #284154;color:#e3edf8;font:14px/1.4 system-ui,sans-serif}
+.mt-install-button{color:#9df1d4;background:#152f2a;border:1px solid #3f7566;border-radius:9px;padding:7px 12px;min-height:44px;cursor:pointer;font:600 14px system-ui,sans-serif}
+.mt-install-button:focus-visible{outline:2px solid #7ee5e4;outline-offset:2px}
+.mt-unavailable h1{font-size:19px;margin:0 0 6px}
+.mt-unavailable p{margin:0 0 12px}

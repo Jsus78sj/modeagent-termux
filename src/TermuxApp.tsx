@@ -59,7 +59,7 @@ function showSize(n:number){return n>=1048576?`${(n/1048576).toFixed(1)} MB`: n>
 export function TermuxApp(){
  const [info,setInfo]=useState<{mode:string,signedIn:boolean}|null>(null),[fault,setFault]=useState('');
  useEffect(()=>{fetchJson('/api/info').then(setInfo).catch(e=>setFault(safeErr(e)))},[]);
- if(fault)return <div className="mt-error" role="alert">{fault} افتح الصفحة من رابط <bdi>127.0.0.1</bdi> الذي يظهر في Termux.</div>;
+ if(fault)return <div className="mt-error mt-unavailable" role="alert"><h1>الواجهة المحلية غير متصلة</h1><p>شغّل ModeAgent في Termux على نفس المنفذ الذي فتحته في المتصفح، ثم حاول مرة أخرى.</p><button type="button" className="mt-install-button" onClick={()=>location.reload()}>إعادة المحاولة</button></div>;
  if(!info)return <div className="mt-loading">جاري التحقق من تشغيل ModeAgent محلياً…</div>;
  if(info.mode==='demo')return <Demo standalone sampleUrls={sampleUrls}/>;
  return <Real mode={info.mode} signedIn={info.signedIn} onSession={signedIn=>setInfo({...info,signedIn})}/>;
