@@ -64,6 +64,33 @@ def is_id(value):
     return isinstance(value, str) and bool(re.fullmatch(ID, value))
 
 
+def file_records(payload, depth=0):
+    if depth>3: return []
+    if isinstance(payload,list): return payload[:250]
+    if isinstance(payload,dict):
+        for key in ('files','artifacts','items','results','data'):
+            if key in payload:
+                rows=file_records(payload[key],depth+1)
+                if rows:return rows
+    return []
+
+
+def normalize_file(item):
+    if not isinstance(item,dict):return None
+    nested=next((item[k] for k in ('artifact','file','data') if isinstance(item.get(k),dict)),{})
+    d={**item,**nested}
+    aid=next((d[k] for k in ('artifactId','artifact_id','fileId','file_id','aid','id') if is_id(d.get(k))),None)
+    if not aid:return None
+    name=next((d[k].strip() for k in ('filename','fileName','file_name','name','title')
+               if isinstance(d.get(k),str) and d[k].strip()),aid)
+    size=next((d[k] for k in ('sizeBytes','size_bytes','byteSize','size') if isinstance(d.get(k),(int,str))),0)
+    try:size=max(0,min(int(size),10**15))
+    except ValueError:size=0
+    links=[d[k] for k in ('download_url','downloadUrl','direct_link','directLink','download_url_full','downloadUrlFull')
+           if isinstance(d.get(k),str) and len(d[k])<=4096]
+    return {'artifactId':aid,'filename':name[:140],'sizeBytes':size},links
+
+
 class Gateway:
     def __init__(self, origin, mode):
         self.base = origin
@@ -114,9 +141,21 @@ class Gateway:
         return self.open(self.base + endpoint, 'POST', payload, credential,
                          accept='text/event-stream' if sse else 'application/json', timeout=70 if sse else 30)
 
-    def download(self, cid, aid, credential, range_header, if_range=None):
-        url = f'{self.base}/d/{cid}/{aid}'
+    def approved_artifact_link(self, url, cid, aid):
+        try:
+            u=urlsplit(url)
+            if u.username is not None or u.password is not None or u.fragment or not u.hostname:return False
+            if (u.scheme,u.hostname,u.port)==(self.root.scheme,self.root.hostname,self.root.port):
+                return u.path in (f'/d/{cid}/{aid}',f'/mode/api/files/{cid}/{aid}')
+            return u.scheme=='https' and u.hostname in ASSET_HOSTS and u.port in (None,443)
+        except ValueError:
+            return False
+
+    def download(self, cid, aid, credential, range_header, if_range=None, metadata_link=None):
+        url = urljoin(self.base+'/',metadata_link) if metadata_link else f'{self.base}/d/{cid}/{aid}'
         for _ in range(4):
+            if not self.approved_artifact_link(url,cid,aid):
+                raise Problem(502,'redirect_blocked')
             conn, res = self.open(url, 'GET', None, credential, accept='application/octet-stream',
                                   range_header=range_header, if_range=if_range, timeout=60, asset=True)
             if res.status not in (301, 302, 303, 307, 308):
@@ -371,11 +410,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.http_error(status,res.getheader('Retry-After'))
             reply=self.read_json(res)
             if files_only:
-                data=reply.get('data')
-                rows=reply.get('files') if isinstance(reply.get('files'), list) else data.get('files',[]) if isinstance(data,dict) else []
-                # Do not expose private download URLs, credentials or unneeded metadata to the browser.
-                reply={'files':[{k:f[k] for k in ('artifactId','id','filename','name','sizeBytes','mimeType') if k in f}
-                                  for f in rows[:250] if isinstance(f,dict)]}
+                # Recognize observed list dialects without exposing provider links to the browser.
+                rows=filter(None,(normalize_file(row) for row in file_records(reply)))
+                reply={'files':[f[0] for f in rows]}
             self.send_json(200,reply)
         finally:
             conn.close()
@@ -413,8 +450,20 @@ class Handler(BaseHTTPRequestHandler):
         v=self.headers.get('If-Range') or ''
         if len(v)>250 or any(not 32<=ord(ch)<127 for ch in v):
             raise Problem(400,'bad_range')
-        conn,res=self.server.gateway.download(cid,aid,cred,r,v or None)
+        conn=res=None
+        fallback_error=None
+        gateway=self.server.gateway
         try:
+            try:
+                conn,res=gateway.download(cid,aid,cred,r,v or None)
+                if res.status in (401,403,404,410) or (res.status==200 and not self.file_content(res)):
+                    fallback_error=Problem(res.status if res.status!=200 else 502,'file_unavailable')
+                    conn.close();conn=res=None
+            except Problem as e:
+                fallback_error=e
+            if res is None:
+                conn,res=self.download_from_file_list(cid,aid,cred,r,v or None)
+                if res is None: raise fallback_error or Problem(404,'file_unavailable')
             if res.status==416:
                 range_value=res.getheader('Content-Range') or ''
                 extra=(('Content-Range',range_value),) if re.fullmatch(r'bytes \*/[0-9]{1,18}',range_value) else ()
@@ -431,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                     or (this_range[0] and begin!=int(this_range[0])) or (this_range[0] and this_range[1] and end>int(this_range[1])) \
                     or (not this_range[0] and (begin!=max(0,total-int(this_range[1])) or end!=total-1)):
                     raise Problem(502,'gateway_file_invalid')
-            if (res.getheader('Content-Type') or '').split(';',1)[0].strip().lower() in ('text/html','application/json'):
+            if not self.file_content(res):
                 raise Problem(502,'gateway_file_invalid')
             name=(name or aid).replace('/','_').replace('\\','_')[:120]
             name=''.join(c for c in name if c.isprintable()) or 'download'
@@ -445,7 +494,37 @@ class Handler(BaseHTTPRequestHandler):
                 if not chunk: break
                 self.wfile.write(chunk)
         finally:
+            if conn is not None:conn.close()
+
+    @staticmethod
+    def file_content(res):
+        kind=(res.getheader('Content-Type') or '').split(';',1)[0].strip().lower()
+        return kind not in ('text/html','application/json','application/problem+json')
+
+    def download_from_file_list(self,cid,aid,cred,byte_range,if_range):
+        gateway=self.server.gateway
+        conn,res=gateway.request('/mode/api/files/list',{'conversation_id':cid},cred)
+        try:
+            if not 200<=res.status<300:return None,None
+            rows=list(filter(None,(normalize_file(row) for row in file_records(self.read_json(res)))))
+        finally:
             conn.close()
+        for item,links in rows:
+            if item['artifactId']!=aid:continue
+            tried=set()
+            for link in links:
+                candidate=urljoin(gateway.base+'/',link)
+                if candidate==f'{gateway.base}/d/{cid}/{aid}' or candidate in tried or not gateway.approved_artifact_link(candidate,cid,aid):continue
+                tried.add(candidate)
+                try:c,r=gateway.download(cid,aid,cred,byte_range,if_range,link)
+                except (Problem,OSError,http.client.HTTPException):
+                    if len(tried)>=2:break
+                    continue
+                if (r.status in (200,206) and self.file_content(r)) or r.status in (416,429):return c,r
+                c.close()
+                if len(tried)>=2:break
+            break
+        return None,None
 
 
 def main():

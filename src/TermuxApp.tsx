@@ -28,10 +28,26 @@ async function fetchJson(path:string,payload?:unknown){
 }
 
 type Chat={id:string,title:string};
-type Msg={key:string, id:string, role:'assistant'|'user', text:string};
+type Msg={key:string, id:string, role:'assistant'|'user', text:string,files?:FileItem[]};
 type FileItem={id:string,name:string,size:number};
-type Pending={chat:string,wire:string,reply:string,assistant:string,text:string,label:string,working:boolean};
-function getMessages(x:any):Msg[]{return arr(x?.data??x?.messages??x).filter(m=>['user','assistant'].includes(m?.role)).map((m,i)=>({id:str(m.id??m.messageId??m.message_id),key:str(m.id??m.messageId??m.message_id)||`msg-${i}`,role:m.role,text:textParts(m.parts)||str(m.content)||str(m.text)})).filter(m=>m.text.trim());}
+type Pending={chat:string,wire:string,reply:string,assistant:string,text:string,label:string,working:boolean,files:FileItem[]};
+const fileTypes=new Set(['data-file-shared','file-shared','file','artifact','data-artifact']);
+function fileOf(raw:any):FileItem|null{
+ const r={...raw,...(raw?.data??{}),...(raw?.artifact??raw?.file??raw?.data?.artifact??raw?.data?.file??{})};
+ const id=[r.artifactId,r.artifact_id,r.fileId,r.file_id,r.aid,r.id].find(valid);
+ if(!id)return null;
+ const name=[r.filename,r.fileName,r.file_name,r.name,r.title].map(str).find(n=>n.trim())||id;
+ return {id,name:name.trim().slice(0,140),size:Math.max(0,Number(r.sizeBytes??r.size_bytes??r.byteSize??r.size)||0)};
+}
+function uniqueFiles(a:FileItem[],b:FileItem[]){
+ const byId=new Map(a.map(x=>[x.id,x]));
+ for(const f of b){const old=byId.get(f.id);byId.set(f.id,{...f,name:f.name===f.id&&old?old.name:f.name,size:f.size||old?.size||0})}
+ return [...byId.values()];
+}
+function fileParts(parts:any){return arr(parts).filter(p=>fileTypes.has(p?.type)).map(fileOf).filter((x):x is FileItem=>!!x);}
+const mentionsFile=(s:string,name:string)=>{if(!name||name.length<5)return false;const text=s.toLowerCase(),n=name.toLowerCase();let at=text.indexOf(n);while(at>=0){const before=text[at-1]??'',after=text[at+n.length]??'';if(!/[a-z0-9_.-]/i.test(before)&&!/[a-z0-9_.-]/i.test(after))return true;at=text.indexOf(n,at+Math.max(1,n.length));}return false;};
+const namedFiles=(s:string)=>[...new Set(s.match(/[\p{L}\p{N}][\p{L}\p{N}_.-]*\.(?:apk|zip)\b/giu)??[])];
+function getMessages(x:any):Msg[]{return arr(x?.data??x?.messages??x).filter(m=>['user','assistant'].includes(m?.role)).map((m,i)=>({id:str(m.id??m.messageId??m.message_id),key:str(m.id??m.messageId??m.message_id)||`msg-${i}`,role:m.role,text:textParts(m.parts)||str(m.content)||str(m.text),files:uniqueFiles(fileParts(m.parts),arr(m.files).map(fileOf).filter((f):f is FileItem=>!!f))})).filter(m=>m.text.trim()||m.files.length);}
 function belongs(r:any,p:Pending){
  const inId=str(r?.inputMessageId??r?.input_message_id??r?.userMessageId??r?.user_message_id??r?.input?.id);
  if(inId&&inId===p.wire)return true;
@@ -57,7 +73,9 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
  const draft=drafts[selected]??'', current=chats.find(c=>c.id===selected), job=pending[selected], files=fileMap[selected]??[];
  function patch(id:string,fn:(p:Pending)=>Pending){const p=pendingRef.current[id];if(!p)return;const next=fn(p);pendingRef.current={...pendingRef.current,[id]:next};setPending(pendingRef.current);}
  function setTurn(p:Pending){pendingRef.current={...pendingRef.current,[p.chat]:p};setPending(pendingRef.current)}
- function localMessage(p:Pending){if(!p.text)return;setMsgMap(all=>{const rows=all[p.chat]??[];if(rows.some(m=>m.key===p.wire+':reply'))return {...all,[p.chat]:rows.map(m=>m.key===p.wire+':reply'?{...m,text:p.text}:m)};return {...all,[p.chat]:[...rows,{key:p.wire+':reply',id:p.assistant,role:'assistant',text:p.text}]}})}
+ function localMessage(p:Pending){if(!p.text&&!p.files.length)return;setMsgMap(all=>{const rows=all[p.chat]??[];if(rows.some(m=>m.key===p.wire+':reply'))return {...all,[p.chat]:rows.map(m=>m.key===p.wire+':reply'?{...m,text:p.text,files:p.files}:m)};return {...all,[p.chat]:[...rows,{key:p.wire+':reply',id:p.assistant,role:'assistant',text:p.text,files:p.files}]}})}
+ function storeFiles(c:string,files:FileItem[]){if(files.length)setFileMap(all=>({...all,[c]:uniqueFiles(all[c]??[],files)}))}
+ function attachFiles(c:string,files:FileItem[]){if(!files.length)return;storeFiles(c,files);patch(c,p=>({...p,files:uniqueFiles(p.files,files)}))}
  async function refreshList(next?:string){ setListBusy(true);fail('');try{
    const d=envelope(await fetchJson(chatApi+(next?'?cursor='+encodeURIComponent(next):'')));
    const rows=arr(d?.data??d?.conversations??d).filter(x=>valid(x?.id??x?.conversationId)).map(x=>({id:x.id??x.conversationId,title:str(x.title??x.name)||'محادثة بلا عنوان'}));
@@ -65,18 +83,18 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
    setCursor(d?.hasMore?str(d?.nextCursor):'');
    if(!selected&&rows[0])choose(rows[0].id);
  }catch(e){fail(safeErr(e))}finally{setListBusy(false)}}
- async function refreshFiles(c:string,stamp?:number){try{const d=await fetchJson(cidPath(c)+'/files');const rows=arr(d?.files).filter(f=>valid(f.artifactId??f.id)).map(f=>({id:f.artifactId??f.id,name:(str(f.filename??f.name)||'ملف').slice(0,140),size:Number(f.sizeBytes)||0}));setFileMap(all=>({...all,[c]:rows}));if(stamp===undefined||stamp===viewStamp.current)setFileError('');}catch(e){if(stamp===undefined||stamp===viewStamp.current)setFileError(safeErr(e))}}
+ async function refreshFiles(c:string,stamp?:number){try{const d=await fetchJson(cidPath(c)+'/files');const rows=arr(d?.files).map(fileOf).filter((f):f is FileItem=>!!f);storeFiles(c,rows);if(stamp===undefined||stamp===viewStamp.current)setFileError('');return rows;}catch(e){if(stamp===undefined||stamp===viewStamp.current)setFileError(safeErr(e));return null}}
  async function choose(c:string){select(c);setTab('chat');setDrawer(false);setThreadError('');setFileError('');const stamp=++viewStamp.current;setThreadBusy(true);
   void refreshFiles(c,stamp);
-  try{const d=envelope(await fetchJson(cidPath(c)+'/messages'));if(stamp===viewStamp.current&&!pendingRef.current[c])setMsgMap(all=>({...all,[c]:getMessages(d)}));}
+  try{const d=envelope(await fetchJson(cidPath(c)+'/messages'));if(stamp===viewStamp.current&&!pendingRef.current[c]){const rows=getMessages(d);setMsgMap(all=>({...all,[c]:rows}));storeFiles(c,rows.flatMap(m=>m.files??[]));}}
   catch(e){if(stamp===viewStamp.current)setThreadError(safeErr(e));}finally{if(stamp===viewStamp.current)setThreadBusy(false)}
  }
  useEffect(()=>{if(signedIn)void refreshList()},[signedIn]);
- useEffect(()=>{if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight},[selected,job?.text]);
+ useEffect(()=>{if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight},[selected,job?.text,job?.files.length,files.length]);
  async function login(){if(!password||loginBusy||(legacy&&!ack))return;loginSet(true);fail('');const value=password;pw('');try{await fetchJson('/api/login',{password:value,acknowledgeUnencrypted:ack});onSession(true);}catch(e){fail(safeErr(e));}finally{loginSet(false)}}
  async function logout(){fail('');try{await fetchJson('/api/logout',{});Object.values(controllers.current).forEach(c=>c.abort());controllers.current={};pendingRef.current={};setPending({});setMsgMap({});setFileMap({});setDrafts({});list([]);select('');setCursor('');setAck(false);onSession(false);}catch(e){fail(safeErr(e))}}
  async function create(){if(newBusy)return;setNewBusy(true);fail('');try{const d=envelope(await fetchJson(chatApi,{title:'محادثة جديدة'}));const id=d?.id??d?.conversationId;if(!valid(id))throw new Error('الرد لم يتضمن معرّف محادثة. حدّث القائمة قبل إعادة المحاولة.');list(old=>[{id,title:'محادثة جديدة'},...old.filter(r=>r.id!==id)]);await choose(id);}catch(e){fail(safeErr(e))}finally{setNewBusy(false)}}
- async function finish(c:string,label:string){patch(c,p=>({...p,working:false,label}));const p=pendingRef.current[c];if(p)localMessage(p);void refreshFiles(c);}
+ async function finish(c:string,label:string){patch(c,p=>({...p,working:false,label}));const p=pendingRef.current[c];if(p)localMessage(p);void refreshFiles(c,viewStamp.current);}
  async function recover(c:string){if(!pendingRef.current[c]||recoveries.current.has(c))return;recoveries.current.add(c);patch(c,p=>({...p,working:true,label:'جاري التحقق من نفس الرد دون إعادة الإرسال…'}));
   try{for(let i=0;i<5;i++){
     const p=pendingRef.current[c];if(!p)return;let r:any=null;
@@ -85,8 +103,8 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
       try{const state=envelope(await fetchJson(cidPath(c)+'/state'));const rid=state?.activeResponseId??state?.active_response_id;if(valid(rid)){const candidate=envelope(await fetchJson(cidPath(c)+'/responses/'+rid));if(belongs(candidate,p)){r=candidate;patch(c,z=>({...z,reply:rid}));}}}catch{}
     }
     if(!r){try{const hist=envelope(await fetchJson(cidPath(c)+'/messages'));const item=historyMatch(hist,p);if(item){r=item;}}catch{}}
-    if(r){const text=textParts(assistantParts(r)), s=phase(r.status??r.state);if(text)patch(c,z=>({...z,text:(text.startsWith(z.text)||(finished(s)&&text.length>=z.text.length))?text:z.text}));
-     if(finished(s)){await finish(c,pendingRef.current[c]?.text?'اكتمل الرد':'السيرفر أنهى الطلب دون نص ظاهر');return;}
+    if(r){const parts=assistantParts(r),text=textParts(parts),s=phase(r.status??r.state);attachFiles(c,fileParts(parts));if(text)patch(c,z=>({...z,text:(text.startsWith(z.text)||(finished(s)&&text.length>=z.text.length))?text:z.text}));
+     if(finished(s)){await finish(c,(pendingRef.current[c]?.text||pendingRef.current[c]?.files.length)?'اكتمل الرد':'السيرفر أنهى الطلب دون نص ظاهر');return;}
      if(failed(s)){await finish(c,['requires_action','requires_input'].includes(s)?'الرد يحتاج إجراءً غير متاح في نسخة الويب':'السيرفر لم يكمل الرد');return;}
     }
     if(i<4)await new Promise(resolve=>setTimeout(resolve,Math.min(9500,2600+i*1500)));
@@ -96,11 +114,12 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
  }
  async function send(){const c=selected, text=draft.trim();if(!c||!text||pendingRef.current[c]?.working)return;
   const wire=crypto.randomUUID(), controller=new AbortController();controllers.current[c]=controller;
-  setDrafts(all=>({...all,[c]:''}));setTurn({chat:c,wire,reply:'',assistant:'',text:'',label:'بانتظار بدء البث…',working:true});
+  setDrafts(all=>({...all,[c]:''}));setTurn({chat:c,wire,reply:'',assistant:'',text:'',label:'بانتظار بدء البث…',working:true,files:[]});
   setMsgMap(all=>({...all,[c]:[...(all[c]??[]),{id:wire,key:wire,role:'user',text}]}));
   let done=false, explicit='';
   function evt(line:string){if(line==='[DONE]'){done=true;return true}let j:any;try{j=JSON.parse(line)}catch{return false}
-   const type=str(j?.type);const rid=j?.responseId??j?.response_id??j?.data?.responseId??(type==='response.created'?j?.response?.id:undefined);
+   const type=str(j?.type);if(fileTypes.has(type)){const file=fileOf(j);if(file)attachFiles(c,[file]);}
+   const rid=j?.responseId??j?.response_id??j?.data?.responseId??(type==='response.created'?j?.response?.id:undefined);
    const sid=type==='start'?(j?.messageId??j?.message_id):'';const delta=type==='text-delta'?str(j?.delta??j?.text):'';
    if(valid(rid)||valid(sid)||delta)patch(c,p=>({...p,reply:p.reply||(valid(rid)?rid:''),assistant:p.assistant||(valid(sid)?sid:''),text:p.text+delta,label:delta?'الرد يصل الآن…':p.label}));
    if(['error','response.error','response.failed','data-error','data-stopped'].includes(type))explicit='السيرفر أوقف الرد أو رفضه.';
@@ -130,12 +149,21 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
   finally{delete controllers.current[c];}
   if(!pendingRef.current[c])return;
   if(explicit)await finish(c,explicit);
-  else if(done&&pendingRef.current[c]?.text)await finish(c,'اكتمل الرد');
+  else if(done&&(pendingRef.current[c]?.text||pendingRef.current[c]?.files.length))await finish(c,'اكتمل الرد');
   else void recover(c);
  }
  const rows=msgMap[selected]??[];
- const showReply=job?{key:job.wire+':reply',id:job.assistant,role:'assistant' as const,text:job.text||job.label}:null;
+ const showReply=job?{key:job.wire+':reply',id:job.assistant,role:'assistant' as const,text:job.text||(job.files.length?'':job.label),files:job.files}:null;
  const shown=showReply?(rows.some(m=>m.key===showReply.key)?rows.map(m=>m.key===showReply.key?showReply:m):[...rows,showReply]):rows;
+ function fileCard(f:FileItem){return <div className="ma-file" key={f.id}><span className="ma-fileIcon" aria-hidden="true">▤</span><span className="ma-fileText"><bdi>{f.name}</bdi><small>{showSize(f.size)}</small></span><a className="ma-iconbtn" aria-label={'تنزيل '+f.name} title="تنزيل الملف" href={`${cidPath(selected)}/download/${encodeURIComponent(f.id)}?name=${encodeURIComponent(f.name)}`} download={f.name}>↓</a></div>}
+ function chatMessage(m:Msg){
+  const attached=m.files??[];
+  const mentioned=m.role==='assistant'?files.filter(f=>mentionsFile(m.text,f.name)):[];
+  // A text mention alone cannot choose between multiple artifacts with the same name.
+  const cards=m.role==='assistant'?uniqueFiles(attached,mentioned.filter(f=>!mentioned.some(g=>f.id!==g.id&&f.name.toLowerCase()===g.name.toLowerCase()))):[];
+  const missing=m.role==='assistant'&&!threadBusy&&(!job?.working||m.key!==showReply?.key)&&namedFiles(m.text).some(name=>!cards.some(f=>f.name.toLowerCase()===name.toLowerCase()));
+  return <div key={m.key} className={'ma-msg ma-'+m.role}><div className="ma-msgbody"><div className="ma-msglabel">{m.role==='assistant'?'الوكيل':'أنت'}</div>{m.text&&<div className="ma-bubble" dir="auto">{m.text}</div>}{cards.length>0&&<div className="mt-attachments">{cards.map(fileCard)}</div>}{missing&&<div className="mt-file-note"><p>{fileError||'بعض الأسماء المذكورة في الرد لا تقابل ملفاً مؤكداً للتنزيل.'}</p><button type="button" className="ma-link" onClick={()=>void refreshFiles(selected,viewStamp.current)}>تحديث الملفات</button></div>}</div></div>
+ }
  return <div className="ma-shell mt" dir="rtl" lang="ar">
   <header className="ma-top"><div className="ma-brand"><span className="ma-logo" aria-hidden="true">✳</span><span><strong dir="ltr">ModeAgent<span className="ma-web"> WEB</span></strong><small>واجهة محلية على Termux</small></span></div><span className="ma-badge"><i/>{legacy?'بوابة HTTP القديمة':mode==='fixture'?'بوابة اختبار محلية':'بوابة HTTPS'}</span></header>
   {legacy&&<div className="mt-warning" role="note"><strong>تنبيه أمان: الاتصال بالسيرفر القديم غير مشفّر.</strong><p>كلمة المرور ورموز الجلسة والرسائل والملفات قد يقرأها أو يعدّلها من يراقب الطريق بين جوالك والسيرفر. تشغيل الواجهة محلياً لا يحمي هذا الجزء. إذا لم تقبل الخطر، أوقف Termux وشغّل الوضع التجريبي.</p></div>}
@@ -143,7 +171,7 @@ function Real({mode,signedIn,onSession}:{mode:string,signedIn:boolean,onSession:
    <aside className={'ma-nav '+(drawer?'ma-navopen':'')}><div className="ma-navtitle"><h2>المحادثات</h2><button type="button" className="ma-iconbtn ma-menu ma-navclose" aria-label="إغلاق القائمة" onClick={()=>setDrawer(false)}>×</button></div><button type="button" className="ma-new" disabled={newBusy} onClick={()=>void create()}>{newBusy?'جارٍ إنشاء محادثة…':'＋ محادثة جديدة'}</button><label className="ma-search"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="البحث في القائمة" aria-label="البحث في المحادثات"/></label><div className="ma-threadlist">{chats.filter(c=>c.title.includes(query.trim())).map(c=><button type="button" className={'ma-thread '+(c.id===selected?'ma-current':'')} key={c.id} onClick={()=>void choose(c.id)}><span className="ma-threadIcon" aria-hidden="true">✦</span><span><strong>{c.title}</strong></span></button>)}{!chats.length&&!listBusy&&<p className="ma-emptylist">لا توجد محادثات ظاهرة.</p>}</div>{cursor&&<button type="button" className="ma-link" disabled={listBusy} onClick={()=>void refreshList(cursor)}>عرض المزيد</button>}<button type="button" className="ma-link" disabled={listBusy} onClick={()=>void refreshList()}>{listBusy?'جاري التحديث…':'تحديث القائمة'}</button><button type="button" className="ma-link" onClick={()=>void logout()}>تسجيل الخروج</button></aside>
    <section className="ma-main"><div className="ma-head"><div className="ma-headtitle"><button type="button" className="ma-iconbtn ma-menu" aria-label="قائمة المحادثات" onClick={()=>setDrawer(!drawer)}>☰</button><span><span className="ma-kicker">{tab==='chat'?'المحادثة الحالية':'ملفات المحادثة'}</span><h1>{current?.title??'اختر محادثة'}</h1></span></div>{current&&<button type="button" className="ma-link" onClick={()=>{const next=tab==='chat'?'files':'chat';setTab(next);if(next==='files')void refreshFiles(selected)}}>{tab==='chat'?'الملفات':'المحادثة'}</button>}</div>
     {(error||threadError)&&<p className="mt-error" role="alert">{error||threadError}</p>}
-    {tab==='chat'?<><div className="ma-scroll" ref={scroll}>{threadBusy&&<div className="ma-welcome"><p>جاري تحميل الرسائل…</p></div>}{!shown.length&&!threadBusy&&<div className="ma-welcome"><p>{current?'لا توجد رسائل هنا بعد.':'افتح محادثة أو أنشئ واحدة من القائمة.'}</p></div>}{shown.map(m=><div key={m.key} className={'ma-msg ma-'+m.role}><div className="ma-msgbody"><div className="ma-msglabel">{m.role==='assistant'?'الوكيل':'أنت'}</div><div className="ma-bubble" dir="auto">{m.text}</div></div></div>)}</div>{current&&<div className="ma-composerarea">{job&&<div className="ma-replystatus" role="status">{job.label}{!job.working&&!job.label.startsWith('اكتمل')&&<button type="button" className="ma-link" onClick={()=>void recover(selected)}>متابعة نفس الرد</button>}</div>}<div className="ma-compose"><textarea rows={1} maxLength={16000} aria-label="اكتب طلبك" placeholder="اكتب طلبك…" value={draft} onChange={e=>setDrafts(o=>({...o,[selected]:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/><button type="button" className="ma-send" aria-label="إرسال" disabled={!draft.trim()||job?.working} onClick={()=>void send()}>↑</button></div></div>}</>:<div className="ma-allfiles"><h2>ملفات هذه المحادثة</h2>{fileError&&<p role="alert">{fileError}</p>}{!files.length&&!fileError&&<p>لا توجد ملفات ظاهرة.</p>}{files.map(f=><div className="ma-file" key={f.id}><span className="ma-fileIcon">▤</span><span className="ma-fileText"><bdi>{f.name}</bdi><small>{showSize(f.size)}</small></span><a className="ma-iconbtn" aria-label={'تنزيل '+f.name} href={`${cidPath(selected)}/download/${encodeURIComponent(f.id)}?name=${encodeURIComponent(f.name)}`} download={f.name}>↓</a></div>)}<button type="button" className="ma-link" onClick={()=>void refreshFiles(selected)}>تحديث الملفات</button></div>}
+    {tab==='chat'?<><div className="ma-scroll" ref={scroll}>{threadBusy&&<div className="ma-welcome"><p>جاري تحميل الرسائل…</p></div>}{!shown.length&&!threadBusy&&<div className="ma-welcome"><p>{current?'لا توجد رسائل هنا بعد.':'افتح محادثة أو أنشئ واحدة من القائمة.'}</p></div>}{shown.map(chatMessage)}</div>{current&&<div className="ma-composerarea">{job&&<div className="ma-replystatus" role="status">{job.label}{!job.working&&!job.label.startsWith('اكتمل')&&<button type="button" className="ma-link" onClick={()=>void recover(selected)}>متابعة نفس الرد</button>}</div>}<div className="ma-compose"><textarea rows={1} maxLength={16000} aria-label="اكتب طلبك" placeholder="اكتب طلبك…" value={draft} onChange={e=>setDrafts(o=>({...o,[selected]:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/><button type="button" className="ma-send" aria-label="إرسال" disabled={!draft.trim()||job?.working} onClick={()=>void send()}>↑</button></div></div>}</>:<div className="ma-allfiles"><h2>ملفات هذه المحادثة</h2>{fileError&&<p role="alert">{fileError}</p>}{!files.length&&!fileError&&<p>لا توجد ملفات ظاهرة.</p>}{files.map(fileCard)}<button type="button" className="ma-link" onClick={()=>void refreshFiles(selected)}>تحديث الملفات</button></div>}
    </section></div>}
  </div>
 }

@@ -59,6 +59,17 @@ def main():
         assert req(app,'GET','/api/conversations/testchat/download/html',**kw)[0]==502
         assert req(app,'GET','/api/conversations/testchat/download/bad-redirect',**kw)[0]==502
         print('PASS sanitized listing, full bytes, 206 resume headers, 416 handling, reject HTML/error and unapproved redirects')
+        gw.artifact_scenario=True; gw.file_checks=0
+        for _ in range(2):
+            assert json.loads(req(app,'GET','/api/conversations/testchat/files',**kw)[2])=={'files':[]}
+        status,h,b=req(app,'GET','/api/conversations/testchat/files',**kw)
+        assert status==200 and json.loads(b)=={'files':[{'artifactId':'source-zip','filename':'M3UPlayer-source.zip','sizeBytes':len(FILE)}]}
+        assert b'private.invalid' not in b and b'directLink' not in b
+        status,h,b=req(app,'GET','/api/conversations/testchat/download/source-zip',**kw,extra={'Range':'bytes=15-'})
+        assert status==206 and b==FILE[15:]
+        assert req(app,'GET','/api/conversations/testchat/download/M3UPlayer.apk',**kw)[0]==404
+        assert not app.gateway.approved_artifact_link(app.gateway.base+'/mode/api/files/newchat/source-zip','testchat','source-zip')
+        print('PASS delayed nested file listing, sanitized metadata, exact-ID download fallback and range, unconfirmed name stays unavailable')
         assert req(app,'POST','/api/logout',{},**kw)[0]==200
         assert req(app,'GET','/api/conversations',**kw)[0]==401
         for v in ('http://example.com','https://127.0.0.1/','https://example.com:3128','https://foo@example.com','https://example.com/api?q=1'):
